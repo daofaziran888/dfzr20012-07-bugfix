@@ -1,10 +1,16 @@
-"""审批流程领域服务：审批通过后触发签章流程，关联修正建议。"""
+"""审批流程领域服务：审批通过后触发签章流程，关联修正建议。
+
+审批必须落到具体一份修正建议上：审批通过前重新核对建议状态，
+已撤回的建议不得再生成可执行签章，保证撤回与采纳不会同时成立。
+"""
 from __future__ import annotations
 
 from typing import Any
 
 from app.services.base import BaseModuleService
 from app.store import store
+
+APPROVE_ACTION = "审批通过"
 
 
 class ApprovalService(BaseModuleService):
@@ -16,19 +22,55 @@ class ApprovalService(BaseModuleService):
     STATUS_ORDER = ["草稿", "待确认", "已确认", "已撤回"]
     ACTION_RULES = {"审批通过": "已确认", "提交确认": "待确认", "撤回记录": "已撤回"}
     NEGATIVE_ACTIONS = ["撤回记录"]
+    UNSERIALIZED_ACTIONS = (APPROVE_ACTION,)
 
-    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
-        """审批通过后自动创建签章记录。"""
+    def _run_serialized_action(
+        self, entry_id: int, action: str,
+    ) -> tuple[dict[str, Any] | None, str]:
         with store.edit(self.MODULE):
-            entry, msg = super()._run_action(entry_id, action)
-        # 在 edit 上下文外创建跨模块记录
-        if entry and action == "审批通过":
+            entry = store.find(self.MODULE, entry_id)
+            if entry is None:
+                return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
+            if action == APPROVE_ACTION:
+                if entry.get("status") == "已撤回":
+                    return None, (
+                        f"审批节点 {entry.get('登记编号', entry_id)} 已作废，不能执行审批"
+                    )
+                replacement = self._linked_replacement(entry)
+                if replacement is not None and replacement.get("status") == "已撤回":
+                    return None, (
+                        f"修正建议 {replacement.get('登记编号', '')} 已撤回，"
+                        "不能执行审批"
+                    )
+            entry, msg = self._run_action(entry_id, action)
+            if entry is None:
+                return None, msg
+        if entry and action == APPROVE_ACTION:
             entry["流转状态"] = str(entry.get("流转状态", "")).replace("待审批", "已审批")
             self._create_stamp_record(entry)
         return entry, msg
 
+    def _linked_replacement(self, approval: dict[str, Any]) -> dict[str, Any] | None:
+        replacement_id = approval.get("_replacement_id")
+        if replacement_id is not None:
+            found = store.find("replacement", int(replacement_id))
+            if found is not None:
+                return found
+        code = str(approval.get("_replacement_code", "")
+                   or approval.get("备注说明", ""))
+        for row in store.rows("replacement"):
+            if row.get("登记编号") and row["登记编号"] in code:
+                return row
+        return None
+
     def _create_stamp_record(self, approval: dict[str, Any]) -> None:
-        """审批通过后自动创建签章记录到签章管理模块。"""
+        """审批通过后自动创建签章记录到签章管理模块；重复审批不重复签章。"""
+        existing = [
+            row for row in store.rows("stamp")
+            if row.get("_approval_id") == approval.get("id")
+        ]
+        if existing:
+            return
         with store.edit("stamp"):
             stamp_rows = store.rows("stamp")
             max_id = max((int(row.get("id", 0)) for row in stamp_rows), default=0) + 1

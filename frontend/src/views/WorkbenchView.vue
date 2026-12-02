@@ -46,12 +46,24 @@
         </tr>
       </thead>
       <tbody>
-        <tr v-for="row in rows" :key="String(row.id)" :data-testid="`row-${row.id}`" :data-status="String(row.status)">
-          <td v-for="column in meta.fields" :key="column">{{ row[column] ?? '—' }}</td>
+        <tr
+          v-for="row in rows"
+          :key="String(row.id)"
+          :data-testid="`row-${row.id}`"
+          :data-status="String(row.status)"
+        >
+          <td v-for="column in meta.fields" :key="column">
+            {{ row[column] ?? '—' }}
+            <span
+              v-if="column === '备注说明' && isMergedDraft(row)"
+              class="tag tag-muted"
+              :data-testid="`merged-${row.id}`"
+            >重复草稿已合并</span>
+          </td>
           <td>{{ row.status }}</td>
           <td class="row-actions">
             <button
-              v-for="action in meta.actions"
+              v-for="action in availableActions(row)"
               :key="action"
               class="link"
               type="button"
@@ -59,6 +71,15 @@
               @click="runAction(action, row)"
             >
               {{ action }}
+            </button>
+            <button
+              v-if="supportsReceipt"
+              class="link"
+              type="button"
+              :data-testid="`receipt-${row.id}`"
+              @click="showReceipt(row)"
+            >
+              查看回执
             </button>
           </td>
         </tr>
@@ -69,6 +90,49 @@
         </tr>
       </tbody>
     </table></div>
+
+    <section
+      v-if="receipt"
+      class="receipt"
+      data-testid="action-receipt"
+      aria-live="polite"
+    >
+      <header class="receipt-head">
+        <strong>建议办理回执</strong>
+        <span class="receipt-conclusion">{{ receiptHeadline }}</span>
+      </header>
+      <dl class="receipt-grid">
+        <template v-if="receipt.replacement_code || receipt.replacement_id">
+          <dt>办理建议</dt>
+          <dd :data-testid="`receipt-replacement-${receipt.replacement_id}`">
+            {{ receipt.replacement_code || `#${receipt.replacement_id}` }}
+          </dd>
+        </template>
+        <template v-if="receipt.dispatch_id">
+          <dt>派发批次</dt>
+          <dd>{{ receipt.dispatch_id }}</dd>
+        </template>
+        <template v-if="receipt.replacement_status">
+          <dt>建议状态</dt>
+          <dd>{{ statusLabel(receipt.replacement_status) }}</dd>
+        </template>
+        <template v-if="receipt.approval_code">
+          <dt>受理审批</dt>
+          <dd :data-testid="`receipt-approval-${receipt.approval_code}`">
+            {{ receipt.approval_code }}（{{ receipt.approval_conclusion || receipt.approval_status }}）
+          </dd>
+        </template>
+        <template v-if="receipt.original && receipt.current && receipt.original.replacement_id !== receipt.current.replacement_id">
+          <dt>原建议</dt>
+          <dd :data-testid="`receipt-original-${receipt.original.replacement_id}`">
+            {{ receipt.original.replacement_code }}（{{ receipt.original.conclusion }}）
+          </dd>
+        </template>
+      </dl>
+      <button class="link" type="button" data-testid="receipt-dismiss" @click="closeReceipt">
+        收起回执
+      </button>
+    </section>
 
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
@@ -99,11 +163,12 @@ import { computed, onMounted, ref } from 'vue'
 import {
   createEntry,
   downloadEntries,
+  fetchReceipt,
   listEntries,
   moduleMeta,
   runAction as applyAction,
 } from '@/api/backend-service'
-import type { EntryRow } from '@/data/types'
+import type { ActionReceipt, EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
@@ -115,6 +180,9 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const receipt = ref<ActionReceipt | null>(null)
+// 只有风险登记和修正建议两个模块有跨模块派发，才有办理回执。
+const supportsReceipt = ['risk_entry', 'replacement'].includes(meta.key)
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -129,10 +197,43 @@ const statusSummary = computed(() =>
     count: rows.value.filter((row) => String(row.status) === status).length,
   })),
 )
+const receiptHeadline = computed(() => {
+  if (!receipt.value) return ''
+  const conclusion = receipt.value.conclusion
+    ?? receipt.value.approval_conclusion
+    ?? ''
+  const code = receipt.value.replacement_code || `#${receipt.value.replacement_id ?? ''}`
+  return conclusion ? `${code}：${conclusion}` : code
+})
 
 function resetFilters() {
   filters.value = {}
   void reload()
+}
+
+function closeReceipt() {
+  receipt.value = null
+}
+
+function isMergedDraft(row: EntryRow) {
+  return row.status === '已撤回' && String(row.备注说明 ?? '').includes('重复派发已合并')
+}
+
+function statusLabel(status: string) {
+  if (status === '已确认') return '已确认（已采纳）'
+  if (status === '已撤回') return '已撤回'
+  return status
+}
+
+function availableActions(row: EntryRow) {
+  // 已撤回的建议不能再派生新动作，只能查看回执。
+  if (meta.key === 'replacement' && row.status === '已撤回') return []
+  return meta.actions.filter((action) => {
+    if (action === '重新核对' && row.status === '已撤回') return false
+    if (action === '采纳建议' && row.status === '已确认') return false
+    if (action === '撤回记录' && row.status === '已撤回') return false
+    return true
+  })
 }
 
 async function exportRows() {
@@ -170,9 +271,21 @@ async function runAction(action: string, row: EntryRow) {
   try {
     const result = await applyAction(meta.key, Number(row.id), action)
     if (!result.ok) throw new Error(result.message)
+    // 办理回执由后端按“实际派发/受理的记录”返回，页面不再按名称猜是哪条建议。
+    receipt.value = result.receipt ?? (await fetchReceipt(meta.key, Number(row.id)))
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+async function showReceipt(row: EntryRow) {
+  errorMessage.value = ''
+  try {
+    receipt.value = await fetchReceipt(meta.key, Number(row.id))
+    if (!receipt.value) errorMessage.value = '该条记录暂无办理回执'
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '办理回执读取失败'
   }
 }
 

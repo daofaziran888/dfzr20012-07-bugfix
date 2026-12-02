@@ -251,3 +251,47 @@ h2 {
     max-height: 90dvh;
   }
 }
+/* 建议办理回执：确认本次办理的是哪条建议、受理了哪份审批 */
+.receipt {
+  margin-top: 12px;
+  padding: 14px 16px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-left: 4px solid #708c70;
+  border-radius: 10px;
+}
+.receipt-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.receipt-conclusion {
+  color: var(--brand);
+  font-size: 13px;
+}
+.receipt-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 6px 18px;
+  margin: 0 0 6px;
+}
+.receipt-grid dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.receipt-grid dd {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+.tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+}
+.tag-muted {
+  background: #eef1ee;
+  color: var(--muted);
+}

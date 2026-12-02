@@ -15,6 +15,8 @@ class BaseModuleService:
     ACTION_RULES: dict[str, str] = {}
     NEGATIVE_ACTIONS: list[str] = []
     ACTION_HOLD = None
+    # 需要派发/联动其他模块的动作；子类会把这些动作包在 store.action() 里执行。
+    UNSERIALIZED_ACTIONS: tuple[str, ...] = ()
 
     def list_entries(
         self,
@@ -65,6 +67,19 @@ class BaseModuleService:
         return entry, []
 
     def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+        if action in self.UNSERIALIZED_ACTIONS:
+            with store.action():
+                entry, msg = self._run_serialized_action(entry_id, action)
+        else:
+            with store.edit(self.MODULE):
+                entry, msg = self._run_action(entry_id, action)
+        if entry is not None:
+            entry["_receipt"] = self.action_receipt(entry_id)
+        return entry, msg
+
+    def _run_serialized_action(
+        self, entry_id: int, action: str,
+    ) -> tuple[dict[str, Any] | None, str]:
         with store.edit(self.MODULE):
             return self._run_action(entry_id, action)
 
@@ -87,6 +102,10 @@ class BaseModuleService:
         entry["pending"] = target not in ("已确认", self.STATUS_ORDER[-1])
         entry["abnormal"] = action in self.NEGATIVE_ACTIONS
         return entry, f"{self.ENTITY}已{action}"
+
+    def action_receipt(self, entry_id: int) -> dict[str, Any] | None:
+        """返回该条目的办理回执；基类模块没有跨模块派发，默认无回执。"""
+        return None
 
     def domain_snapshot(self) -> dict[str, Any]:
         """返回本模块的状态统计与业务对象，供其他模块读取。"""

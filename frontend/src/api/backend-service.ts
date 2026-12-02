@@ -1,6 +1,6 @@
 import { request } from './client'
 import { moduleMeta } from '@/data/modules'
-import type { ActionResult, EntryRow, OverviewResult, PageResult } from '@/data/types'
+import type { ActionReceipt, ActionResult, EntryRow, OverviewResult, PageResult } from '@/data/types'
 
 export { moduleMeta }
 
@@ -44,6 +44,16 @@ export async function runAction(
     body: JSON.stringify({ action }),
   })
   return await response.json()
+}
+
+export async function fetchReceipt(
+  key: string,
+  id: number,
+): Promise<ActionReceipt | null> {
+  const response = await request(`/api/${key}/${id}/receipt`)
+  if (response.status === 404) return null
+  if (!response.ok) throw new Error('办理回执读取失败')
+  return (await response.json()) as ActionReceipt
 }
 
 export async function downloadEntries(

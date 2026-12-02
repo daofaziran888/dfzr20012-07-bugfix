@@ -91,8 +91,22 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
     return ActionResult(ok=True, message=f"{service.ENTITY}已登记", entry=entry)
 
 
+@router.get("/{module}/{entry_id}/receipt", response_model=dict)
+def get_receipt(module: str, entry_id: int) -> dict[str, Any]:
+    """返回条目最近一次办理回执，页面据此核对实际办理的是哪条记录。"""
+    service = require_service(module)
+    receipt = service.action_receipt(entry_id)
+    if receipt is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"{service.ENTITY} {entry_id} 暂无办理回执",
+        )
+    return receipt
+
+
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
     entry, message = service.run_action(entry_id, payload.action.strip())
-    return ActionResult(ok=entry is not None, message=message, entry=entry)
+    receipt = entry.pop("_receipt", None) if entry is not None else None
+    return ActionResult(ok=entry is not None, message=message, entry=entry, receipt=receipt)
